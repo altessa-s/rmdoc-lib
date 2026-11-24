@@ -5,6 +5,9 @@
 #include "test.h"
 
 int main(void) {
+  CHECK(rmd_zip32_fits(UINT32_MAX - 122, 100));
+  CHECK(!rmd_zip32_fits(UINT32_MAX - 122, 101));
+  CHECK(!rmd_zip32_fits(UINT64_MAX, 100));
   const char *path = "writer-test.rmdoc", *source = "writer-source.bin";
   rmd_writer* w = nullptr;
   OK(rmd_writer_open(path, RMD_STORE, RMD_DEVICE, &w, nullptr));
