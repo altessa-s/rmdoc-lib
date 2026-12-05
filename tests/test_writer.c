@@ -25,6 +25,30 @@ static void check_private_stream(FILE* f) {
 #endif
 }
 
+static void check_named_entries(rmd_reader* r, const rmd_file files[3]) {
+  const uint16_t flags[] = {0x0800, 0x0800, 0};
+  size_t central = rmd_u32(r->data.bytes + r->data.size - 6);
+  rmd_archive a = {0};
+  OK(rmd_reader_unpack(r, nullptr, nullptr, &a, nullptr));
+  CHECK(a.count == 3);
+
+  for (size_t i = 0; i < a.count; i++) {
+    const uint8_t* header = r->data.bytes + central;
+    size_t local = rmd_u32(header + 42);
+    CHECK(rmd_u16(r->data.bytes + local + 6) == flags[i]);
+    CHECK(rmd_u16(header + 8) == flags[i]);
+    CHECK(a.files[i].name.length == files[i].name.length);
+    CHECK(memcmp(a.files[i].name.bytes, files[i].name.bytes,
+                 files[i].name.length) == 0);
+    CHECK(a.files[i].data.size == files[i].data.size);
+    CHECK(memcmp(a.files[i].data.bytes, files[i].data.bytes,
+                 files[i].data.size) == 0);
+    central += 46 + files[i].name.length;
+  }
+
+  rmd_archive_free(&a);
+}
+
 int main(void) {
   CHECK(rmd_local_size(UINT16_MAX, UINT32_MAX) == UINT64_C(4295032860));
   CHECK(rmd_zip32_fits(UINT32_MAX - 122, 100));
@@ -84,28 +108,31 @@ int main(void) {
   CHECK(f);
   check_private_stream(f);
   CHECK(!fclose(f));
+
+  rmd_file named[] = {{STR("doc-é.pdf"), {payload, n}},
+                      {STR("Привет.content"), {payload, n}},
+                      {STR("doc.pagedata"), DATA("x")}};
+  rmd_limits limits = rmd_limits_format();
+  rmd_buffer packed = {0};
+  OK(rmd_pack(named, 3, &packed, nullptr));
+  rmd_reader* r = open_buffer(packed, &limits);
+  check_named_entries(r, named);
+  rmd_reader_close(r);
+  rmd_buffer_free(&packed);
+
   OK(rmd_writer_open(path, RMD_DEFLATE, RMD_DEVICE, &w, nullptr));
-  OK(rmd_writer_add_file(w, STR("doc.pdf"), source, nullptr));
-  OK(rmd_writer_add(w, (rmd_file){STR("doc.content"), {payload, n}},
-                    RMD_DEFAULT_COMPRESSION, nullptr));
-  OK(rmd_writer_add(w, (rmd_file){STR("doc.pagedata"), DATA("x")}, RMD_DEFLATE,
-                    nullptr));
+  OK(rmd_writer_add_file(w, named[0].name, source, nullptr));
+  OK(rmd_writer_add(w, named[1], RMD_DEFAULT_COMPRESSION, nullptr));
+  OK(rmd_writer_add(w, named[2], RMD_DEFLATE, nullptr));
   OK(rmd_writer_finish(w, nullptr));
   rmd_writer_close(w);
-  rmd_reader* r = nullptr;
-  rmd_limits limits = rmd_limits_format();
+
   OK(rmd_reader_open_file(path, &limits, &r, nullptr));
   CHECK(rmd_reader_entry(r, 0)->method == 0);
   CHECK(rmd_reader_entry(r, 1)->method == 8);
   CHECK(rmd_reader_entry(r, 2)->method == 0);
-  rmd_archive a = {0};
-  OK(rmd_reader_unpack(r, nullptr, nullptr, &a, nullptr));
-  CHECK(a.count == 3);
-  for (size_t i = 0; i < 2; i++)
-    CHECK(a.files[i].data.size == n &&
-          memcmp(a.files[i].data.bytes, payload, n) == 0);
+  check_named_entries(r, named);
   rmd_reader_close(r);
-  rmd_archive_free(&a);
   free(payload);
   OK(rmd_writer_open(path, RMD_STORE, RMD_PACKAGE, &w, nullptr));
   OK(rmd_writer_add(w, (rmd_file){STR("OEBPS/.rels/book.xml"), DATA("x")},

@@ -20,11 +20,20 @@ struct rmd_writer {
   bool finished;
 };
 
+/* ZIP readers may use a legacy encoding unless bit 11 marks a UTF-8 name. */
+static uint16_t name_flags(rmd_str name) {
+  for (size_t i = 0; i < name.length; i++) {
+    if ((uint8_t)name.bytes[i] >= 0x80) return 0x0800;
+  }
+  return 0;
+}
+
 /* Encodes a 30-byte ZIP local file header for r into p. */
 static void local_header(uint8_t p[30], const write_record* r) {
   memset(p, 0, 30);
   rmd_put32(p, 0x04034b50);
   rmd_put16(p + 4, r->entry.method ? 20 : 10);
+  rmd_put16(p + 6, name_flags(r->entry.name));
   rmd_put16(p + 8, r->entry.method);
   rmd_put16(p + 12, 0x21);
   rmd_put32(p + 14, r->entry.crc32);
@@ -39,6 +48,7 @@ static void central_header(uint8_t p[46], const write_record* r) {
   rmd_put32(p, 0x02014b50);
   rmd_put16(p + 4, 20);
   rmd_put16(p + 6, r->entry.method ? 20 : 10);
+  rmd_put16(p + 8, name_flags(r->entry.name));
   rmd_put16(p + 10, r->entry.method);
   rmd_put16(p + 14, 0x21);
   rmd_put32(p + 16, r->entry.crc32);
