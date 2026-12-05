@@ -49,12 +49,53 @@ static void check_named_entries(rmd_reader* r, const rmd_file files[3]) {
   rmd_archive_free(&a);
 }
 
+static void check_name_error(const rmd_error* e, rmd_str name) {
+  CHECK(e->code == RMD_ERR_INVALID_NAME && e->name_length == name.length);
+  CHECK(!memcmp(e->name, name.bytes, name.length));
+}
+
+static void check_drive_names(const char* path, rmd_layout layout) {
+  const rmd_str bad[] = {STR("C:/data"), STR("c:/data"), STR("Z:data"),
+                         STR("a:b"), STR("z:")};
+  rmd_writer* w = nullptr;
+  OK(rmd_writer_open(path, RMD_STORE, layout, &w, nullptr));
+
+  for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) {
+    rmd_file file = {bad[i], DATA("x")};
+    rmd_error e = {0};
+    CHECK(rmd_writer_add(w, file, RMD_STORE, &e) == RMD_ERR_INVALID_NAME);
+    check_name_error(&e, file.name);
+
+    e = (rmd_error){0};
+    CHECK(rmd_writer_add_file(w, file.name, "missing-file", &e) ==
+          RMD_ERR_INVALID_NAME);
+    check_name_error(&e, file.name);
+
+    if (layout == RMD_DEVICE) {
+      rmd_buffer b = {0};
+      e = (rmd_error){0};
+      CHECK(rmd_pack(&file, 1, &b, &e) == RMD_ERR_INVALID_NAME);
+      check_name_error(&e, file.name);
+    }
+  }
+
+  const rmd_str good[] = {STR("ab:c"), STR("1:data"), STR("é:data"),
+                          STR("dir/C:data")};
+  for (size_t i = 0; i < sizeof good / sizeof *good; i++)
+    OK(rmd_writer_add(w, (rmd_file){good[i], DATA("x")}, RMD_STORE, nullptr));
+  OK(rmd_writer_finish(w, nullptr));
+  rmd_writer_close(w);
+}
+
 int main(void) {
   CHECK(rmd_local_size(UINT16_MAX, UINT32_MAX) == UINT64_C(4295032860));
   CHECK(rmd_zip32_fits(UINT32_MAX - 122, 100));
   CHECK(!rmd_zip32_fits(UINT32_MAX - 122, 101));
   CHECK(!rmd_zip32_fits(UINT64_MAX, 100));
   const char *path = "writer-test.rmdoc", *source = "writer-source.bin";
+  check_drive_names(path, RMD_DEVICE);
+  check_drive_names(path, RMD_PACKAGE);
+
   rmd_writer* w = nullptr;
   OK(rmd_writer_open(path, RMD_STORE, RMD_DEVICE, &w, nullptr));
   CHECK(rmd_writer_finish(w, nullptr) == RMD_ERR_EMPTY_ARCHIVE);

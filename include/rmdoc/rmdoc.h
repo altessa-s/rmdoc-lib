@@ -126,9 +126,10 @@ RMD_API rmd_limits rmd_limits_default(void);
  * maximum deflate can produce; use to reject implausible archives. */
 RMD_API rmd_limits rmd_limits_format(void);
 
-/* Checks that name is valid UTF-8 and safe for layout: no control
- * characters, backslashes or Unicode format characters, and a path shape
- * (component count, no leading dot) that the layout permits. */
+/* Checks that name is valid UTF-8 and safe for layout: no leading ASCII
+ * drive letter followed by a colon, control characters, backslashes or
+ * Unicode format characters, and a path shape (component count, no leading
+ * dot) that the layout permits. */
 [[nodiscard]] RMD_API rmd_status rmd_validate_name(rmd_str name,
                                                    rmd_layout layout,
                                                    rmd_error* error);
