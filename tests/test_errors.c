@@ -2,10 +2,73 @@
  * Use of this source code is governed by an MIT-style license that can be
  * found in the LICENSE file. */
 
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#include <signal.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 #include "fixtures.h"
 #include "test.h"
 
+#ifndef _WIN32
+static volatile sig_atomic_t expired;
+
+static void deadline(int sig) {
+  (void)sig;
+  expired = 1;
+}
+
+static void check_fifo(void) {
+  const char* path = "reader-input.fifo";
+  CHECK(!mkfifo(path, 0600));
+  struct sigaction action = {.sa_handler = deadline}, previous;
+  sigemptyset(&action.sa_mask);
+  CHECK(!sigaction(SIGALRM, &action, &previous));
+
+  /* Interrupt a blocking open so a regression cannot hang the suite. */
+  rmd_reader* r = nullptr;
+  alarm(3);
+  rmd_status status = rmd_reader_open_file(path, nullptr, &r, nullptr);
+  alarm(0);
+  CHECK(!sigaction(SIGALRM, &previous, nullptr));
+  CHECK(!remove(path));
+  CHECK(!expired && status == RMD_ERR_IO && !r);
+}
+#else
+static void check_path_allocation(void) {
+  rmd_reader* r = nullptr;
+  rmd_writer* w = nullptr;
+  rmd_error e = {0};
+  rmd_test_fail_after(0);
+  CHECK(rmd_reader_open_file("path-oom.rmdoc", nullptr, &r, &e) ==
+        RMD_ERR_OUT_OF_MEMORY);
+  CHECK(!r && e.code == RMD_ERR_OUT_OF_MEMORY);
+  rmd_test_fail_after(1);
+  CHECK(rmd_writer_open("path-oom.rmdoc", RMD_STORE, RMD_DEVICE, &w, &e) ==
+        RMD_ERR_OUT_OF_MEMORY);
+  CHECK(!w && e.code == RMD_ERR_OUT_OF_MEMORY);
+  rmd_test_fail_after(SIZE_MAX);
+  OK(rmd_writer_open("path-oom.rmdoc", RMD_STORE, RMD_DEVICE, &w, nullptr));
+  rmd_test_fail_after(0);
+  CHECK(rmd_writer_add_file(w, STR("doc"), "source.bin", &e) ==
+        RMD_ERR_OUT_OF_MEMORY);
+  CHECK(e.code == RMD_ERR_OUT_OF_MEMORY);
+  rmd_test_fail_after(SIZE_MAX);
+  OK(rmd_writer_add(w, (rmd_file){STR("doc"), DATA("x")}, RMD_STORE, nullptr));
+  OK(rmd_writer_finish(w, nullptr));
+  rmd_writer_close(w);
+  CHECK(!remove("path-oom.rmdoc"));
+}
+#endif
+
 int main(void) {
+#ifndef _WIN32
+  check_fifo();
+#else
+  check_path_allocation();
+#endif
   rmd_error e = {0};
   rmd_reader* sentinel = (rmd_reader*)(uintptr_t)1;
   CHECK(rmd_reader_open((rmd_bytes){nullptr, 1}, nullptr, &sentinel, &e) ==
@@ -14,6 +77,13 @@ int main(void) {
         e.code == RMD_ERR_INVALID_ARGUMENT);
   CHECK(rmd_validate_name((rmd_str){nullptr, 1000}, RMD_DEVICE, &e) ==
         RMD_ERR_INVALID_NAME);
+  CHECK(rmd_validate_name(STR("../doc"), RMD_DEVICE, &e) ==
+        RMD_ERR_INVALID_NAME);
+  /* Callers can pass the previous diagnostic name back to the validator. */
+  CHECK(rmd_validate_name((rmd_str){e.name, e.name_length}, RMD_DEVICE, &e) ==
+        RMD_ERR_INVALID_NAME);
+  CHECK(e.name_length == 6 && !strcmp(e.name, "../doc"));
+
   rmd_buffer seed = sample();
   bool success = false;
   for (size_t budget = 0; budget < 300; budget++) {
@@ -31,6 +101,24 @@ int main(void) {
   }
   CHECK(success);
   rmd_reader* r = open_buffer(seed, nullptr);
+  size_t visited = 0;
+  /* Stored payloads are borrowed. Only the selection bitmap needs memory. */
+  rmd_test_fail_after(1);
+  rmd_status status =
+      rmd_reader_foreach(r, nullptr, nullptr, discard, &visited, &e);
+  rmd_test_fail_after(SIZE_MAX);
+  CHECK(status == RMD_OK && visited == 3);
+
+  /* After selection and the file table, unpack needs its first owned payload.
+   */
+  rmd_archive archive = {0};
+  rmd_test_fail_after(2);
+  status = rmd_reader_unpack(r, nullptr, nullptr, &archive, &e);
+  rmd_test_fail_after(SIZE_MAX);
+  CHECK(status == RMD_ERR_OUT_OF_MEMORY && !archive._storage);
+  CHECK(e.name_length == STR("doc.content").length &&
+        !strcmp(e.name, "doc.content"));
+
   success = false;
   for (size_t budget = 0; budget < 100; budget++) {
     rmd_archive a = {0};

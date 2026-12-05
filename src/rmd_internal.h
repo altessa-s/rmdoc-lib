@@ -93,14 +93,12 @@ rmd_status rmd_deflate(rmd_bytes data, rmd_buffer* out);
 /* CRC-32 of data, continuing from a prior checksum (0 to start fresh). */
 uint32_t rmd_crc32(uint32_t crc, rmd_bytes data);
 
-/* Decompresses (or copies, if stored) entry index's payload into a newly
- * allocated buffer and verifies it against the directory's CRC-32. */
-rmd_status rmd_contents(const rmd_reader* r, size_t index, rmd_buffer* out,
-                        rmd_error* e);
-
 /* Opens path (UTF-8, even on Windows) for binary reading or, if write,
  * truncating binary writing. */
-FILE* rmd_fopen(const char* path, bool write);
+rmd_status rmd_fopen(const char* path, bool write, FILE** out);
+
+/* Rejects a source that refers to the writer's own output file. */
+rmd_status rmd_check_source(FILE* source, FILE* output);
 
 /* Seeks file to an absolute byte position, with 64-bit offsets on every
  * platform. */
@@ -121,6 +119,12 @@ void rmd_put16(uint8_t* p, uint16_t x);
 
 /* Writes x into p as a little-endian 32-bit integer. */
 void rmd_put32(uint8_t* p, uint32_t x);
+
+/* A single ZIP32 local record can exceed size_t on a 32-bit host. */
+static inline uint64_t rmd_local_size(size_t name_length, uint64_t payload) {
+  return payload + 30 + name_length;
+}
+
 /* Bytes already used by entries, plus the pending directory and end record. */
 static inline bool rmd_zip32_fits(uint64_t body, uint64_t directory) {
   return body <= UINT32_MAX && directory <= UINT32_MAX &&

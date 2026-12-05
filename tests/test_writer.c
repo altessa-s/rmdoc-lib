@@ -2,9 +2,31 @@
  * Use of this source code is governed by an MIT-style license that can be
  * found in the LICENSE file. */
 
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#include <fcntl.h>
+#include <unistd.h>
+#else
+#define WIN32_LEAN_AND_MEAN
+#include <io.h>
+#include <windows.h>
+#endif
+
 #include "test.h"
 
+static void check_private_stream(FILE* f) {
+#ifdef _WIN32
+  DWORD flags;
+  CHECK(GetHandleInformation((HANDLE)_get_osfhandle(_fileno(f)), &flags));
+  CHECK(!(flags & HANDLE_FLAG_INHERIT));
+#else
+  int flags = fcntl(fileno(f), F_GETFD);
+  CHECK(flags != -1 && (flags & FD_CLOEXEC));
+#endif
+}
+
 int main(void) {
+  CHECK(rmd_local_size(UINT16_MAX, UINT32_MAX) == UINT64_C(4295032860));
   CHECK(rmd_zip32_fits(UINT32_MAX - 122, 100));
   CHECK(!rmd_zip32_fits(UINT32_MAX - 122, 101));
   CHECK(!rmd_zip32_fits(UINT64_MAX, 100));
@@ -12,6 +34,16 @@ int main(void) {
   rmd_writer* w = nullptr;
   OK(rmd_writer_open(path, RMD_STORE, RMD_DEVICE, &w, nullptr));
   CHECK(rmd_writer_finish(w, nullptr) == RMD_ERR_EMPTY_ARCHIVE);
+  /* An empty staging file is already the writer's live output. */
+  CHECK(rmd_writer_add_file(w, STR("self"), path, nullptr) ==
+        RMD_ERR_INVALID_ARGUMENT);
+#ifndef _WIN32
+  CHECK(link(path, "writer-alias.bin") == 0);
+  rmd_status alias =
+      rmd_writer_add_file(w, STR("alias"), "writer-alias.bin", nullptr);
+  CHECK(remove("writer-alias.bin") == 0);
+  CHECK(alias == RMD_ERR_INVALID_ARGUMENT);
+#endif
   CHECK(rmd_writer_add_file(w, STR("../x"), "missing-file", nullptr) ==
         RMD_ERR_INVALID_NAME);
   rmd_file files[] = {{STR("doc.content"), DATA("{\"pages\":[]}")},
@@ -42,9 +74,15 @@ int main(void) {
   uint8_t* payload = malloc(n);
   CHECK(payload);
   memset(payload, 'a', n);
-  f = rmd_fopen(source, true);
+  OK(rmd_fopen(source, true, &f));
   CHECK(f);
+  check_private_stream(f);
   CHECK(fwrite(payload, 1, n, f) == n);
+  CHECK(!fclose(f));
+
+  OK(rmd_fopen(source, false, &f));
+  CHECK(f);
+  check_private_stream(f);
   CHECK(!fclose(f));
   OK(rmd_writer_open(path, RMD_DEFLATE, RMD_DEVICE, &w, nullptr));
   OK(rmd_writer_add_file(w, STR("doc.pdf"), source, nullptr));

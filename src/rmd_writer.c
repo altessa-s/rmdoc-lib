@@ -87,7 +87,7 @@ rmd_status rmd_pack(const rmd_file* files, size_t count, rmd_buffer* out,
                         UINT32_MAX, nullptr);
       break;
     }
-    body += 30 + name.length + files[i].data.size;
+    body += rmd_local_size(name.length, files[i].data.size);
     dir += 46 + name.length;
   }
   rmd_names_free(names);
@@ -130,10 +130,10 @@ rmd_status rmd_writer_open(const char* path, rmd_compression compression,
     return RMD_FAIL(e, RMD_ERR_INVALID_ARGUMENT, nullptr);
   rmd_writer* w = rmd_calloc(1, sizeof *w);
   if (!w) return RMD_FAIL(e, RMD_ERR_OUT_OF_MEMORY, nullptr);
-  w->file = rmd_fopen(path, true);
-  if (!w->file) {
+  rmd_status status = rmd_fopen(path, true, &w->file);
+  if (status != RMD_OK) {
     free(w);
-    return RMD_FAIL(e, RMD_ERR_IO, "cannot open output file");
+    return RMD_FAIL(e, status, "cannot open output file");
   }
   w->compression = compression;
   w->layout = layout;
@@ -141,18 +141,13 @@ rmd_status rmd_writer_open(const char* path, rmd_compression compression,
   return RMD_OK;
 }
 
-/* Validates name, grows the record array if needed, and fills *out with
- * a new record positioned at the writer's current offset; does not write
- * anything yet. */
+/* Grows the record array if needed, and fills *out with a new record
+ * positioned at the writer's current offset; does not write anything yet.
+ * Callers have already checked the writer's state and the name. */
 static rmd_status prepare(rmd_writer* w, rmd_str name, uint64_t payload_size,
-                          write_record* out,
-                          rmd_error* e) {
-  if (!w) return RMD_FAIL(e, RMD_ERR_INVALID_ARGUMENT, nullptr);
-  if (w->finished) return RMD_FAIL(e, RMD_ERR_ARCHIVE_FINISHED, nullptr);
-  rmd_status status = rmd_validate_name(name, w->layout, e);
-  if (status != RMD_OK) return status;
+                          write_record* out, rmd_error* e) {
   if (w->count == UINT16_MAX ||
-      !rmd_zip32_fits(w->offset + 30 + name.length + payload_size,
+      !rmd_zip32_fits(w->offset + rmd_local_size(name.length, payload_size),
                       w->directory_size + 46 + name.length))
     return RMD_FAIL(e, RMD_ERR_ARCHIVE_TOO_LARGE, nullptr);
   if (w->count == w->capacity) {
@@ -166,7 +161,7 @@ static rmd_status prepare(rmd_writer* w, rmd_str name, uint64_t payload_size,
   if (!copy) return RMD_FAIL(e, RMD_ERR_OUT_OF_MEMORY, nullptr);
   memcpy(copy, name.bytes, name.length);
   copy[name.length] = 0;
-  status = rmd_names_insert(&w->names, name);
+  rmd_status status = rmd_names_insert(&w->names, name);
   if (status != RMD_OK) {
     free(copy);
     return rmd_fail(e, status, name, 0, 0, nullptr);
@@ -260,8 +255,20 @@ rmd_status rmd_writer_add_file(rmd_writer* w, rmd_str name, const char* path,
   if (status != RMD_OK) return status;
   status = rmd_names_check(w->names, name);
   if (status != RMD_OK) return rmd_fail(e, status, name, 0, 0, nullptr);
-  FILE* source = rmd_fopen(path, false);
-  if (!source) return RMD_FAIL(e, RMD_ERR_IO, "cannot open source file");
+  FILE* source;
+  status = rmd_fopen(path, false, &source);
+  if (status != RMD_OK) return RMD_FAIL(e, status, "cannot open source file");
+
+  /* Compare open files so a second path to the staging file is caught too. */
+  status = rmd_check_source(source, w->file);
+  if (status != RMD_OK) {
+    fclose(source);
+    return RMD_FAIL(e, status,
+                    status == RMD_ERR_INVALID_ARGUMENT
+                        ? "source is the output file"
+                        : "cannot identify source or output file");
+  }
+
   constexpr size_t chunk_size = 1u << 20;
   uint8_t* chunk = rmd_alloc(chunk_size);
   if (!chunk) {
