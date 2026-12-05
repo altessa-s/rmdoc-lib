@@ -5,7 +5,38 @@
 #include "fixtures.h"
 #include "test.h"
 
+static void check_drive_names(void) {
+  const rmd_file file = {STR("ab:c"), DATA("x")};
+  rmd_buffer b = {0};
+  OK(rmd_pack(&file, 1, &b, nullptr));
+  rmd_reader* r = open_buffer(b, nullptr);
+  rmd_archive a = {0};
+  OK(rmd_reader_unpack(r, nullptr, nullptr, &a, nullptr));
+  CHECK(a.count == 1 && a.files[0].name.length == file.name.length);
+  CHECK(!memcmp(a.files[0].name.bytes, file.name.bytes, file.name.length));
+  rmd_archive_free(&a);
+  rmd_reader_close(r);
+
+  /* Replace both copies so the ZIP still describes the same entry. */
+  size_t central = rmd_u32(b.bytes + b.size - 6);
+  const char names[][sizeof "ab:c"] = {"C:/x", "z:/x", "A:bc", "a:bc"};
+  for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
+    memcpy(b.bytes + 30, names[i], file.name.length);
+    memcpy(b.bytes + central + 46, names[i], file.name.length);
+    rmd_error e = {0};
+    r = nullptr;
+    CHECK(rmd_reader_open((rmd_bytes){b.bytes, b.size}, nullptr, &r, &e) ==
+          RMD_ERR_INVALID_NAME);
+    CHECK(!r && e.code == RMD_ERR_INVALID_NAME);
+    CHECK(e.name_length == file.name.length && !strcmp(e.name, names[i]));
+  }
+
+  rmd_buffer_free(&b);
+}
+
 int main(void) {
+  check_drive_names();
+
   for (size_t i = 0; i < sizeof fixtures / sizeof *fixtures; i++) {
     rmd_buffer b = {(uint8_t*)(uintptr_t)fixtures[i].data, fixtures[i].size};
     rmd_status actual = inspect(b, true);

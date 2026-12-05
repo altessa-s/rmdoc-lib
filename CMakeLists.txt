@@ -125,17 +125,28 @@ if(RMDOC_BUILD_TESTS)
     set_target_properties(rmdoc_testing PROPERTIES
         C_STANDARD 23 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
 
-    foreach(suite archive structure limits writer errors fuzz_smoke)
+    set(suites archive structure limits writer errors fuzz_smoke)
+    if(WIN32)
+        list(APPEND suites windows_io)
+    else()
+        list(APPEND suites posix_io)
+    endif()
+
+    # `ctest` builds nothing on its own, and a suite that was never compiled is
+    # a suite that silently did not run.
+    add_custom_target(build_tests)
+    foreach(suite IN LISTS suites)
         add_executable(test_${suite} EXCLUDE_FROM_ALL tests/test_${suite}.c)
         target_link_libraries(test_${suite} PRIVATE rmdoc_testing)
         target_include_directories(test_${suite} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
         set_target_properties(test_${suite} PROPERTIES
             C_STANDARD 23 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
         add_test(NAME ${suite} COMMAND test_${suite})
+        add_dependencies(build_tests test_${suite})
     endforeach()
 
     target_sources(test_fuzz_smoke PRIVATE tests/fuzz_doc.c)
-    set_tests_properties(archive structure limits writer errors fuzz_smoke PROPERTIES TIMEOUT 30)
+    set_tests_properties(${suites} PROPERTIES TIMEOUT 30)
 
     if(RMDOC_BUILD_FUZZERS)
         if(NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
@@ -148,10 +159,6 @@ if(RMDOC_BUILD_TESTS)
         set_target_properties(fuzz_doc PROPERTIES C_STANDARD 23 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
     endif()
 
-    # `ctest` builds nothing on its own, and a suite that was never compiled is
-    # a suite that silently did not run.
-    add_custom_target(build_tests DEPENDS test_archive test_structure test_limits
-        test_writer test_errors test_fuzz_smoke)
     # Under a multi-configuration generator — Xcode, Visual Studio — a
     # `ctest` that is not told which configuration to run finds no tests at
     # all and says so five times, so the configuration is passed along. Passed
