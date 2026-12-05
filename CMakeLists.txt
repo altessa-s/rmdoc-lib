@@ -128,6 +128,8 @@ if(RMDOC_BUILD_TESTS)
     set(suites archive structure limits writer errors fuzz_smoke)
     if(WIN32)
         list(APPEND suites windows_io)
+    else()
+        list(APPEND suites posix_io)
     endif()
 
     # `ctest` builds nothing on its own, and a suite that was never compiled is

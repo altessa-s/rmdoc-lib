@@ -5,6 +5,7 @@
 #ifndef RMD_INTERNAL_H
 #define RMD_INTERNAL_H
 #include <assert.h>
+#include <errno.h>
 #include <limits.h>
 #include <rmdoc/rmdoc.h>
 #include <stdio.h>
@@ -93,12 +94,31 @@ rmd_status rmd_deflate(rmd_bytes data, rmd_buffer* out);
 /* CRC-32 of data, continuing from a prior checksum (0 to start fresh). */
 uint32_t rmd_crc32(uint32_t crc, rmd_bytes data);
 
+/* A CRT failure can occur without an underlying Win32 error. */
+static inline void rmd_clear_stream_error(void) {
+#ifdef _WIN32
+  _set_doserrno(0);
+#endif
+}
+
+static inline uint32_t rmd_stream_error(void) {
+#ifdef _WIN32
+  unsigned long code = 0;
+  _get_doserrno(&code);
+  return code;
+#else
+  return errno > 0 ? (uint32_t)errno : 0;
+#endif
+}
+
+rmd_status rmd_io_fail(rmd_error* e, uint32_t os_code, const char* message);
+
 /* Opens path (UTF-8, even on Windows) for binary reading or, if write,
  * truncating binary writing. */
-rmd_status rmd_fopen(const char* path, bool write, FILE** out);
+rmd_status rmd_fopen(const char* path, bool write, FILE** out, rmd_error* e);
 
 /* Rejects a source that refers to the writer's own output file. */
-rmd_status rmd_check_source(FILE* source, FILE* output);
+rmd_status rmd_check_source(FILE* source, FILE* output, rmd_error* e);
 
 /* Seeks file to an absolute byte position, with 64-bit offsets on every
  * platform. */

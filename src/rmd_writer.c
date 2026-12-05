@@ -130,10 +130,10 @@ rmd_status rmd_writer_open(const char* path, rmd_compression compression,
     return RMD_FAIL(e, RMD_ERR_INVALID_ARGUMENT, nullptr);
   rmd_writer* w = rmd_calloc(1, sizeof *w);
   if (!w) return RMD_FAIL(e, RMD_ERR_OUT_OF_MEMORY, nullptr);
-  rmd_status status = rmd_fopen(path, true, &w->file);
+  rmd_status status = rmd_fopen(path, true, &w->file, e);
   if (status != RMD_OK) {
     free(w);
-    return RMD_FAIL(e, status, "cannot open output file");
+    return status;
   }
   w->compression = compression;
   w->layout = layout;
@@ -171,6 +171,11 @@ static rmd_status prepare(rmd_writer* w, rmd_str name, uint64_t payload_size,
   return RMD_OK;
 }
 
+static bool write_bytes(FILE* f, const void* p, size_t n) {
+  rmd_clear_stream_error();
+  return fwrite(p, 1, n, f) == n;
+}
+
 /* Writes n bytes to the output file and advances w->offset; marks the
  * writer finished on overflow or I/O failure. */
 static rmd_status append(rmd_writer* w, const void* p, size_t n, rmd_error* e) {
@@ -178,9 +183,9 @@ static rmd_status append(rmd_writer* w, const void* p, size_t n, rmd_error* e) {
     w->finished = true;
     return RMD_FAIL(e, RMD_ERR_ARCHIVE_TOO_LARGE, nullptr);
   }
-  if (n && fwrite(p, 1, n, w->file) != n) {
+  if (n && !write_bytes(w->file, p, n)) {
     w->finished = true;
-    return RMD_FAIL(e, RMD_ERR_IO, "output write failed");
+    return rmd_io_fail(e, rmd_stream_error(), "output write failed");
   }
   w->offset += n;
   return RMD_OK;
@@ -256,17 +261,14 @@ rmd_status rmd_writer_add_file(rmd_writer* w, rmd_str name, const char* path,
   status = rmd_names_check(w->names, name);
   if (status != RMD_OK) return rmd_fail(e, status, name, 0, 0, nullptr);
   FILE* source;
-  status = rmd_fopen(path, false, &source);
-  if (status != RMD_OK) return RMD_FAIL(e, status, "cannot open source file");
+  status = rmd_fopen(path, false, &source, e);
+  if (status != RMD_OK) return status;
 
   /* Compare open files so a second path to the staging file is caught too. */
-  status = rmd_check_source(source, w->file);
+  status = rmd_check_source(source, w->file, e);
   if (status != RMD_OK) {
     fclose(source);
-    return RMD_FAIL(e, status,
-                    status == RMD_ERR_INVALID_ARGUMENT
-                        ? "source is the output file"
-                        : "cannot identify source or output file");
+    return status;
   }
 
   constexpr size_t chunk_size = 1u << 20;
@@ -286,9 +288,11 @@ rmd_status rmd_writer_add_file(rmd_writer* w, rmd_str name, const char* path,
   uint64_t size = 0;
   uint32_t crc = 0;
   while (status == RMD_OK) {
+    rmd_clear_stream_error();
     size_t n = fread(chunk, 1, chunk_size, source);
+    uint32_t code = rmd_stream_error();
     if (ferror(source)) {
-      status = RMD_FAIL(e, RMD_ERR_IO, "source read failed");
+      status = rmd_io_fail(e, code, "source read failed");
       break;
     }
     if (!n) break;
@@ -306,17 +310,18 @@ rmd_status rmd_writer_add_file(rmd_writer* w, rmd_str name, const char* path,
     status = append(w, chunk, n, e);
   }
   free(chunk);
+  rmd_clear_stream_error();
   if (fclose(source) && status == RMD_OK)
-    status = RMD_FAIL(e, RMD_ERR_IO, "source close failed");
+    status = rmd_io_fail(e, rmd_stream_error(), "source close failed");
   if (status == RMD_OK) {
     uint8_t patch[12];
     rmd_put32(patch, crc);
     rmd_put32(patch + 4, (uint32_t)size);
     rmd_put32(patch + 8, (uint32_t)size);
     if (rmd_seek(w->file, (uint64_t)r.offset + 14) ||
-        fwrite(patch, 1, sizeof patch, w->file) != sizeof patch ||
+        !write_bytes(w->file, patch, sizeof patch) ||
         rmd_seek(w->file, w->offset))
-      status = RMD_FAIL(e, RMD_ERR_IO, "header patch failed");
+      status = rmd_io_fail(e, rmd_stream_error(), "header patch failed");
   }
   if (status != RMD_OK) {
     free((void*)(uintptr_t)r.entry.name.bytes);
@@ -353,8 +358,9 @@ rmd_status rmd_writer_finish(rmd_writer* w, rmd_error* e) {
     end_header(header, w->count, (uint32_t)w->directory_size, offset);
     status = append(w, header, sizeof header, e);
   }
+  rmd_clear_stream_error();
   if (fclose(w->file) && status == RMD_OK)
-    status = RMD_FAIL(e, RMD_ERR_IO, "output close failed");
+    status = rmd_io_fail(e, rmd_stream_error(), "output close failed");
   w->file = nullptr;
   return status;
 }

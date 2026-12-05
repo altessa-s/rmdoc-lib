@@ -68,6 +68,9 @@ typedef struct {
   size_t size;
 } rmd_buffer;
 
+/* For RMD_ERR_IO, actual holds the Win32 error code or POSIX errno, and
+ * limit is zero. When available, the code also appears in message. When
+ * no OS code is available, actual is zero. */
 typedef struct {
   rmd_status code;
   uint64_t actual, limit;

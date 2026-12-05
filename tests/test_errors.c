@@ -4,6 +4,7 @@
 
 #ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
+#include <errno.h>
 #include <signal.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -18,6 +19,39 @@ static volatile sig_atomic_t expired;
 static void deadline(int sig) {
   (void)sig;
   expired = 1;
+}
+
+static void check_io_error(const rmd_error* e, int code, const char* message) {
+  char expected[sizeof e->message];
+  snprintf(expected, sizeof expected, "%s (errno %d: %s)", message, code,
+           strerror(code));
+  CHECK(e->code == RMD_ERR_IO && e->actual == (uint64_t)code && e->limit == 0);
+  CHECK(!strcmp(e->message, expected));
+}
+
+static void check_file_errors(void) {
+  rmd_error e = {0};
+  rmd_reader* r = nullptr;
+  rmd_writer* w = nullptr;
+
+  /* An empty POSIX pathname always fails with ENOENT. */
+  CHECK(rmd_reader_open_file("", nullptr, &r, &e) == RMD_ERR_IO);
+  check_io_error(&e, ENOENT, "cannot map archive file");
+  CHECK(rmd_writer_open("", RMD_STORE, RMD_DEVICE, &w, &e) == RMD_ERR_IO);
+  check_io_error(&e, ENOENT, "cannot open output file");
+
+  e = (rmd_error){.actual = UINT64_MAX, .limit = UINT64_MAX};
+  errno = EACCES;
+  CHECK(rmd_reader_open_file(".", nullptr, &r, &e) == RMD_ERR_IO);
+  CHECK(e.code == RMD_ERR_IO && e.actual == 0 && e.limit == 0);
+  CHECK(!strcmp(e.message, "cannot map archive file"));
+
+  const char* path = "io-error-writer.rmdoc";
+  OK(rmd_writer_open(path, RMD_STORE, RMD_DEVICE, &w, nullptr));
+  CHECK(rmd_writer_add_file(w, STR("doc"), "", &e) == RMD_ERR_IO);
+  check_io_error(&e, ENOENT, "cannot open source file");
+  rmd_writer_close(w);
+  CHECK(!remove(path));
 }
 
 static void check_fifo(void) {
@@ -65,6 +99,7 @@ static void check_path_allocation(void) {
 
 int main(void) {
 #ifndef _WIN32
+  check_file_errors();
   check_fifo();
 #else
   check_path_allocation();

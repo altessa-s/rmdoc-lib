@@ -64,7 +64,9 @@ static intptr_t os_handle(int fd) {
 #define GetFileInformationByHandle file_info
 #include "../src/rmd_io.c"
 
-static rmd_status check(void) { return rmd_check_source(stdin, stdout); }
+static rmd_status check(void) {
+  return rmd_check_source(stdin, stdout, nullptr);
+}
 
 static void check_handles(void) {
   source_fd = -1;
@@ -117,9 +119,36 @@ static void check_ids(void) {
   CHECK(check() == RMD_ERR_IO);
 }
 
+static void check_writer_identity_error(void) {
+  const char* path = "windows-identity-error.rmdoc";
+  rmd_writer* w = nullptr;
+  rmd_error e = {0};
+  OK(rmd_writer_open(path, RMD_STORE, RMD_DEVICE, &w, nullptr));
+
+  /* File streams other than stdin use the mocked output handle. */
+  output = (test_file){.type = FILE_TYPE_DISK, .id_error = ERROR_ACCESS_DENIED};
+  CHECK(rmd_writer_add_file(w, STR("doc"), path, &e) == RMD_ERR_IO);
+  CHECK(e.code == RMD_ERR_IO && e.actual == ERROR_ACCESS_DENIED &&
+        e.limit == 0);
+  CHECK(!strcmp(e.message,
+                "cannot identify source or output file (Win32 error 5)"));
+
+  output.id_error = ERROR_NOT_SUPPORTED;
+  output.legacy_error = ERROR_INVALID_HANDLE;
+  CHECK(rmd_writer_add_file(w, STR("doc"), path, &e) == RMD_ERR_IO);
+  CHECK(e.code == RMD_ERR_IO && e.actual == ERROR_INVALID_HANDLE &&
+        e.limit == 0);
+  CHECK(!strcmp(e.message,
+                "cannot identify source or output file (Win32 error 6)"));
+
+  rmd_writer_close(w);
+  CHECK(!remove(path));
+}
+
 int main(void) {
   check_handles();
   check_ids();
+  check_writer_identity_error();
   puts("windows_io: passed");
   return 0;
 }

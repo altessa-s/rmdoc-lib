@@ -74,13 +74,13 @@ int main(void) {
   uint8_t* payload = malloc(n);
   CHECK(payload);
   memset(payload, 'a', n);
-  OK(rmd_fopen(source, true, &f));
+  OK(rmd_fopen(source, true, &f, nullptr));
   CHECK(f);
   check_private_stream(f);
   CHECK(fwrite(payload, 1, n, f) == n);
   CHECK(!fclose(f));
 
-  OK(rmd_fopen(source, false, &f));
+  OK(rmd_fopen(source, false, &f, nullptr));
   CHECK(f);
   check_private_stream(f);
   CHECK(!fclose(f));
