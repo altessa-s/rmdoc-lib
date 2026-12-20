@@ -4,10 +4,14 @@
 
 #include "test.h"
 
+/* Counts of entries selected and delivered during a walk. */
 typedef struct {
+  /* Entries the selection callback saw, then entries the body callback
+   * received. */
   size_t selected, delivered;
 } counts;
 
+/* Selection callback that selects every entry and counts it. */
 static rmd_status selection(void* context, const rmd_entry* entry,
                             bool* include) {
   (void)entry;
@@ -18,6 +22,7 @@ static rmd_status selection(void* context, const rmd_entry* entry,
   return RMD_OK;
 }
 
+/* Body callback that counts each delivered entry. */
 static rmd_status body(void* context, const rmd_entry* entry, rmd_bytes data) {
   (void)entry;
   (void)data;
@@ -27,6 +32,7 @@ static rmd_status body(void* context, const rmd_entry* entry, rmd_bytes data) {
   return RMD_OK;
 }
 
+/* Selection callback that always fails. */
 static rmd_status refuse(void* context, const rmd_entry* entry, bool* include) {
   (void)context;
   (void)entry;
@@ -34,6 +40,8 @@ static rmd_status refuse(void* context, const rmd_entry* entry, bool* include) {
   return RMD_ERR_IO;
 }
 
+/* Checks the default limits and that each limit rejects an archive that exceeds
+ * it. */
 int main(void) {
   rmd_buffer b = sample();
   rmd_limits d = rmd_limits_default();
@@ -41,7 +49,9 @@ int main(void) {
         d.ratio_threshold == (1u << 20));
   CHECK(rmd_limits_format().maximum_compression_ratio == 1032);
   rmd_limits cases[5];
+
   for (size_t i = 0; i < 5; i++) cases[i] = d;
+
   cases[0].maximum_entry_size = 1;
   cases[1].maximum_total_size = 12;
   cases[2].maximum_compressed_entry_size = 1;
@@ -51,6 +61,7 @@ int main(void) {
   rmd_status expected[] = {RMD_ERR_ENTRY_TOO_LARGE, RMD_ERR_TOTAL_SIZE_EXCEEDED,
                            RMD_ERR_COMPRESSED_ENTRY_TOO_LARGE,
                            RMD_ERR_COMPRESSED_TOTAL_SIZE_EXCEEDED, RMD_OK};
+
   for (size_t i = 0; i < 5; i++) {
     rmd_reader* r = open_buffer(b, &cases[i]);
     size_t callbacks = 0;
@@ -60,10 +71,12 @@ int main(void) {
     OK(rmd_reader_foreach(r, skip, nullptr, discard, nullptr, nullptr));
     rmd_reader_close(r);
   }
+
   for (size_t i = 0; i < 3; i++) {
     rmd_limits l = d;
     rmd_reader* r = nullptr;
     rmd_status expected_status;
+
     if (!i) {
       l.maximum_entry_count = 2;
       expected_status = RMD_ERR_TOO_MANY_ENTRIES;
@@ -74,10 +87,12 @@ int main(void) {
       l.maximum_name_length = 1;
       expected_status = RMD_ERR_NAME_TOO_LONG;
     }
+
     CHECK(rmd_reader_open((rmd_bytes){b.bytes, b.size}, &l, &r, nullptr) ==
           expected_status);
     CHECK(!r);
   }
+
   rmd_reader* r = open_buffer(b, nullptr);
   counts c = {0};
   OK(rmd_reader_foreach(r, selection, &c, body, &c, nullptr));

@@ -4,8 +4,10 @@
 
 #include <rmdoc/rmdoc.h>
 
+/* Entry point called by the fuzzing engine with one input. */
 int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size);
 
+/* Callback for the fuzz run that accepts every payload and ignores it. */
 static rmd_status consume(void* ctx, const rmd_entry* e, rmd_bytes b) {
   (void)ctx;
   (void)e;
@@ -13,6 +15,8 @@ static rmd_status consume(void* ctx, const rmd_entry* e, rmd_bytes b) {
   return RMD_OK;
 }
 
+/* Opens the input as an archive under small limits and unpacks and iterates it.
+ */
 int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   rmd_limits limits = rmd_limits_default();
   limits.maximum_entry_count = 128;
@@ -22,6 +26,7 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   limits.maximum_total_size = 2u << 20;
   limits.maximum_compressed_total_size = 2u << 20;
   rmd_reader* r = nullptr;
+
   if (rmd_reader_open((rmd_bytes){data, size}, &limits, &r, nullptr) ==
       RMD_OK) {
     rmd_status ignored =
@@ -29,5 +34,6 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     (void)ignored;
     rmd_reader_close(r);
   }
+
   return 0;
 }

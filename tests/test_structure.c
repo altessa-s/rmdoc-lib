@@ -5,6 +5,8 @@
 #include "fixtures.h"
 #include "test.h"
 
+/* Checks that names with a drive prefix are accepted when packed and rejected
+ * when read back. */
 static void check_drive_names(void) {
   const rmd_file file = {STR("ab:c"), DATA("x")};
   rmd_buffer b = {0};
@@ -20,6 +22,7 @@ static void check_drive_names(void) {
   /* Replace both copies so the ZIP still describes the same entry. */
   size_t central = rmd_u32(b.bytes + b.size - 6);
   const char names[][sizeof "ab:c"] = {"C:/x", "z:/x", "A:bc", "a:bc"};
+
   for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
     memcpy(b.bytes + 30, names[i], file.name.length);
     memcpy(b.bytes + central + 46, names[i], file.name.length);
@@ -34,23 +37,30 @@ static void check_drive_names(void) {
   rmd_buffer_free(&b);
 }
 
+/* Runs the fixture table, truncation of the sample and field-by-field
+ * corruption of it. */
 int main(void) {
   check_drive_names();
 
   for (size_t i = 0; i < sizeof fixtures / sizeof *fixtures; i++) {
     rmd_buffer b = {(uint8_t*)(uintptr_t)fixtures[i].data, fixtures[i].size};
     rmd_status actual = inspect(b, true);
+
     if (actual != fixtures[i].expected)
       fprintf(stderr, "fixture %s got %s\n", fixtures[i].name,
               rmd_status_string(actual));
+
     CHECK(actual == fixtures[i].expected);
   }
+
   rmd_buffer b = sample();
   size_t n = b.size;
+
   for (size_t i = 0; i < n; i++) {
     b.size = i;
     CHECK(inspect(b, true) != RMD_OK);
   }
+
   b.size = n;
   size_t central = rmd_u32(b.bytes + n - 6);
   struct mutation {
@@ -69,17 +79,21 @@ int main(void) {
                  {n - 18, 1, 2, RMD_ERR_SPANNED_ARCHIVE},
                  {n - 12, 2, 2, RMD_ERR_SPANNED_ARCHIVE},
                  {n - 6, UINT32_MAX, 4, RMD_ERR_MALFORMED_ARCHIVE}};
+
   for (size_t i = 0; i < sizeof changes / sizeof *changes; i++) {
     struct mutation m = changes[i];
     uint8_t old[4];
     memcpy(old, b.bytes + m.at, (size_t)m.width);
+
     if (m.width == 2)
       rmd_put16(b.bytes + m.at, (uint16_t)m.value);
     else
       rmd_put32(b.bytes + m.at, m.value);
+
     CHECK(inspect(b, false) == m.expected);
     memcpy(b.bytes + m.at, old, (size_t)m.width);
   }
+
   b.bytes[30 + strlen("doc.content")] ^= 1;
   CHECK(inspect(b, false) == RMD_OK);
   CHECK(inspect(b, true) == RMD_ERR_CHECKSUM_MISMATCH);

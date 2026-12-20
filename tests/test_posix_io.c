@@ -13,6 +13,7 @@ static char* shared_strerror(int code) {
   return buffer;
 }
 
+/* Replacement for fileno that always fails with no descriptor. */
 static int missing_descriptor(FILE* stream) {
   (void)stream;
   return -1;
@@ -22,6 +23,8 @@ static int missing_descriptor(FILE* stream) {
 #define fileno missing_descriptor
 #include "../src/rmd_io.c"
 
+/* Checks that error text does not depend on a shared strerror buffer and that a
+ * failed identity check reports no OS code. */
 int main(void) {
   rmd_error e = {0};
   const char* previous = shared_strerror(0);
