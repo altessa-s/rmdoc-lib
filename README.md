@@ -85,7 +85,7 @@ anything. `rmd_reader_count` / `rmd_reader_entry` list this validated metadata.
 `rmd_reader_document_ids` returns unique IDs in first-appearance order, owned by
 a `rmd_strings` result. Names are compared using Unicode canonical equivalence.
 
-`rmd_reader_foreach` calls an optional selector for **all** entries first, then
+`rmd_reader_foreach` calls an optional selector for all entries first, then
 checks aggregate budgets for the selected entries, then verifies CRC and delivers
 one payload at a time. Skipped payloads are neither inflated nor checksummed.
 Callback payloads are borrowed for the duration of the call only. A nonzero
@@ -145,7 +145,7 @@ bytes and checksum mismatches. Deflate output grows with actual production,
 starting at up to 256 KiB, never allocating the declared output size up front.
 One spare byte detects streams longer than their declared size.
 
-Path syntax is judged on Unicode scalars: a combining mark after `/`, `.` or
+Names with a Windows drive prefix are refused. Path syntax is judged on Unicode scalars: a combining mark after `/`, `.` or
 `\` cannot hide it, so a name such as `.` + U+0301 + `hidden` is refused.
 Deflate uses miniz on every platform; deflated archives interoperate with other
 ZIP readers, but compressed bytes are not promised to match another encoder's.
@@ -178,10 +178,10 @@ python3 tests/compare_swift.py --swift ../rmdoc-swift --library build-shared/lib
 ```
 
 This check needs the separate Swift checkout; ordinary builds and tests do not.
-CI defines Linux/macOS/Windows builds, shared/static consumers, sanitizers,
-libFuzzer, CodeQL, a clang-format check and tag-based releases. A local Apple
-toolchain may lack the libFuzzer runtime; the deterministic mutation test still
-runs with sanitizers.
+CI covers Linux, macOS and Windows builds, shared and static consumers,
+sanitizers, libFuzzer, CodeQL, a clang-format check and tag-based releases.
+Apple's toolchain may lack the libFuzzer runtime; the deterministic mutation
+test still runs with sanitizers.
 
 ## Bindings
 
