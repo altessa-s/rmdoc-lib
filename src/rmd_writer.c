@@ -28,9 +28,15 @@ struct rmd_writer {
   uint64_t offset, directory_size;
   /* The tree of names already used, to reject duplicates. */
   rmd_name_node* names;
+  /* The read buffer rmd_writer_add_file streams sources through, allocated
+   * on its first use and kept until the writer is closed. */
+  uint8_t* chunk;
   /* True once the central directory has been written. */
   bool finished;
 };
+
+/* Size of the writer's chunk buffer: one read and one write per mebibyte. */
+constexpr size_t RMD_CHUNK_SIZE = 1u << 20;
 
 /* ZIP readers may use a legacy encoding unless bit 11 marks a UTF-8 name. */
 static uint16_t name_flags(rmd_str name) {
@@ -126,8 +132,10 @@ rmd_status rmd_pack(const rmd_file* files, size_t count, rmd_buffer* out,
   rmd_names_free(names);
 
   if (status != RMD_OK) return status;
-  if (body > UINT32_MAX || dir > UINT32_MAX ||
-      body + dir + 22 + (uint64_t)count * 16 > UINT32_MAX ||
+
+  /* The body is charged 16 more bytes per entry, the size of a signed data
+   * descriptor, so a packed archive keeps that much ZIP32 headroom. */
+  if (!rmd_zip32_fits(body + (uint64_t)count * 16, dir) ||
       body + dir + 22 > SIZE_MAX)
     return RMD_FAIL(e, RMD_ERR_ARCHIVE_TOO_LARGE, nullptr);
 
@@ -327,6 +335,23 @@ rmd_status rmd_writer_add(rmd_writer* w, rmd_file file,
   return RMD_OK;
 }
 
+/* Rewrites the CRC-32 and both sizes in the local header of the entry that
+ * starts at offset, then returns the output to its end. */
+static rmd_status patch_sizes(rmd_writer* w, uint32_t offset, uint32_t crc,
+                              uint32_t size, rmd_error* e) {
+  uint8_t patch[12];
+  rmd_put32(patch, crc);
+  rmd_put32(patch + 4, size);
+  rmd_put32(patch + 8, size);
+
+  if (rmd_seek(w->file, (uint64_t)offset + 14) ||
+      !write_bytes(w->file, patch, sizeof patch) ||
+      rmd_seek(w->file, w->offset))
+    return rmd_io_fail(e, rmd_stream_error(), "header patch failed");
+
+  return RMD_OK;
+}
+
 /* Reads the file at path and appends it under name. */
 rmd_status rmd_writer_add_file(rmd_writer* w, rmd_str name, const char* path,
                                rmd_error* e) {
@@ -346,38 +371,32 @@ rmd_status rmd_writer_add_file(rmd_writer* w, rmd_str name, const char* path,
 
   if (status != RMD_OK) return status;
 
+  write_record r = {0};
+  uint64_t size = 0;
+  uint32_t crc = 0;
   /* Compare open files so a second path to the staging file is caught too. */
   status = rmd_check_source(source, w->file, e);
 
-  if (status != RMD_OK) {
-    fclose(source);
-    return status;
+  if (status != RMD_OK) goto cleanup;
+
+  if (!w->chunk) {
+    w->chunk = rmd_alloc(RMD_CHUNK_SIZE);
+
+    if (!w->chunk) {
+      status = RMD_FAIL(e, RMD_ERR_OUT_OF_MEMORY, nullptr);
+      goto cleanup;
+    }
   }
 
-  constexpr size_t chunk_size = 1u << 20;
-  uint8_t* chunk = rmd_alloc(chunk_size);
-
-  if (!chunk) {
-    fclose(source);
-    return RMD_FAIL(e, RMD_ERR_OUT_OF_MEMORY, nullptr);
-  }
-
-  write_record r = {0};
   status = prepare(w, name, 0, &r, e);
 
-  if (status != RMD_OK) {
-    free(chunk);
-    fclose(source);
-    return status;
-  }
+  if (status != RMD_OK) goto cleanup;
 
   status = start(w, &r, e);
-  uint64_t size = 0;
-  uint32_t crc = 0;
 
   while (status == RMD_OK) {
     rmd_clear_stream_error();
-    size_t n = fread(chunk, 1, chunk_size, source);
+    size_t n = fread(w->chunk, 1, RMD_CHUNK_SIZE, source);
     uint32_t code = rmd_stream_error();
 
     if (ferror(source)) {
@@ -400,31 +419,26 @@ rmd_status rmd_writer_add_file(rmd_writer* w, rmd_str name, const char* path,
       break;
     }
 
-    crc = rmd_crc32(crc, (rmd_bytes){chunk, n});
-    status = append(w, chunk, n, e);
+    crc = rmd_crc32(crc, (rmd_bytes){w->chunk, n});
+    status = append(w, w->chunk, n, e);
   }
 
-  free(chunk);
+cleanup:
   rmd_clear_stream_error();
 
   if (fclose(source) && status == RMD_OK)
     status = rmd_io_fail(e, rmd_stream_error(), "source close failed");
 
-  if (status == RMD_OK) {
-    uint8_t patch[12];
-    rmd_put32(patch, crc);
-    rmd_put32(patch + 4, (uint32_t)size);
-    rmd_put32(patch + 8, (uint32_t)size);
+  if (status == RMD_OK)
+    status = patch_sizes(w, r.offset, crc, (uint32_t)size, e);
 
-    if (rmd_seek(w->file, (uint64_t)r.offset + 14) ||
-        !write_bytes(w->file, patch, sizeof patch) ||
-        rmd_seek(w->file, w->offset))
-      status = rmd_io_fail(e, rmd_stream_error(), "header patch failed");
-  }
-
+  /* Once prepare has claimed the name, the header may be on disk. */
   if (status != RMD_OK) {
-    free((void*)(uintptr_t)r.entry.name.bytes);
-    w->finished = true;
+    if (r.entry.name.bytes) {
+      free((void*)(uintptr_t)r.entry.name.bytes);
+      w->finished = true;
+    }
+
     return status;
   }
 
@@ -484,6 +498,7 @@ void rmd_writer_close(rmd_writer* w) {
     free((void*)(uintptr_t)w->records[i].entry.name.bytes);
 
   free(w->records);
+  free(w->chunk);
   rmd_names_free(w->names);
   free(w);
 }

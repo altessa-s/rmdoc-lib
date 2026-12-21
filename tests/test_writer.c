@@ -193,6 +193,20 @@ int main(void) {
   rmd_writer_close(w);
   CHECK(rmd_reader_open_file(path, nullptr, &r, nullptr) ==
         RMD_ERR_INVALID_NAME);
+
+  /* The second streamed source reuses the writer's chunk buffer, and both
+   * entries must still carry the whole file. */
+  OK(rmd_writer_open(path, RMD_STORE, RMD_DEVICE, &w, nullptr));
+  OK(rmd_writer_add_file(w, STR("first.pdf"), source, nullptr));
+  OK(rmd_writer_add_file(w, STR("second.pdf"), source, nullptr));
+  OK(rmd_writer_finish(w, nullptr));
+  rmd_writer_close(w);
+  OK(rmd_reader_open_file(path, &limits, &r, nullptr));
+  CHECK(rmd_reader_count(r) == 2);
+  CHECK(rmd_reader_entry(r, 0)->uncompressed_size == n &&
+        rmd_reader_entry(r, 1)->uncompressed_size == n);
+  CHECK(rmd_reader_entry(r, 0)->crc32 == rmd_reader_entry(r, 1)->crc32);
+  rmd_reader_close(r);
   CHECK(!remove(path));
   CHECK(!remove(source));
   puts("writer: passed");
