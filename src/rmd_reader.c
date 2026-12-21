@@ -197,7 +197,7 @@ static rmd_status check_no_overlap(const rmd_location* locations, size_t count,
  * that no two entries' payload regions overlap. */
 static rmd_status directory(rmd_reader* r, rmd_error* e) {
   const uint8_t* p = r->data.bytes;
-  size_t end;
+  size_t end = 0;
   rmd_status status = find_end_record(p, r->data.size, &end, e);
 
   if (status != RMD_OK) return status;
