@@ -60,9 +60,12 @@ void* rmd_calloc(size_t n, size_t size);
 void* rmd_realloc(void* p, size_t n);
 
 #ifdef RMDOC_TESTING
-/* Testing hook: makes the count-th allocation after this call fail;
- * SIZE_MAX (the default) disables injected failures. */
+/* Lets count more allocations succeed and fails the one after them, once,
+ * for tests; SIZE_MAX disarms the hook. */
 void rmd_test_fail_after(size_t count);
+
+/* True once an allocation armed by rmd_test_fail_after has been failed. */
+bool rmd_test_did_fail(void);
 #endif
 
 /* Fills *e (if not NULL) with code, the exceeded value/limit and a

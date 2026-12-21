@@ -3,34 +3,52 @@
  * found in the LICENSE file. */
 
 #include "rmd_internal.h"
+
 #ifdef RMDOC_TESTING
-static thread_local size_t remaining = SIZE_MAX;
+/* Allocations still allowed before the injected failure; SIZE_MAX when the
+ * hook is disarmed. Per thread, so parallel tests do not share a budget. */
+static thread_local size_t rmd_test_remaining = SIZE_MAX;
+/* True once the armed allocation has been failed. */
+static thread_local bool rmd_test_failed;
 
-/* Makes the nth allocation from now fail, for tests. */
-void rmd_test_fail_after(size_t n) { remaining = n; }
+/* Lets count more allocations succeed and fails the one after them, once;
+ * SIZE_MAX disarms the hook. */
+void rmd_test_fail_after(size_t count) {
+  rmd_test_remaining = count;
+  rmd_test_failed = false;
+}
 
-/* Whether the next allocation should be forced to fail, consuming one
- * count set by rmd_test_fail_after. */
-static bool fail(void) {
-  if (remaining == SIZE_MAX) return false;
-  if (!remaining) return true;
+/* True once an allocation armed by rmd_test_fail_after has been failed. */
+bool rmd_test_did_fail(void) { return rmd_test_failed; }
+#endif
 
-  remaining--;
+/* True for the one allocation rmd_test_fail_after armed, which disarms the
+ * hook again; always false outside test builds. */
+static bool rmd_should_fail(void) {
+#ifdef RMDOC_TESTING
+  if (rmd_test_remaining != SIZE_MAX) {
+    if (rmd_test_remaining == 0) {
+      rmd_test_remaining = SIZE_MAX;
+      rmd_test_failed = true;
+      return true;
+    }
+
+    rmd_test_remaining -= 1;
+  }
+#endif
   return false;
 }
-#else
-/* Always false: failure injection is compiled out of non-test builds. */
-static bool fail(void) { return false; }
-#endif
 
 /* Allocates n bytes (at least one); NULL on failure or injected test failure.
  */
-void* rmd_alloc(size_t n) { return fail() ? nullptr : malloc(n ? n : 1); }
+void* rmd_alloc(size_t n) {
+  return rmd_should_fail() ? nullptr : malloc(n ? n : 1);
+}
 
 /* Allocates n zeroed elements of size bytes; NULL on overflow or failure. */
 void* rmd_calloc(size_t n, size_t size) {
   if (size && n > SIZE_MAX / size) return nullptr;
-  if (fail()) return nullptr;
+  if (rmd_should_fail()) return nullptr;
 
   return calloc(n ? n : 1, size ? size : 1);
 }
@@ -38,7 +56,7 @@ void* rmd_calloc(size_t n, size_t size) {
 /* Reallocates p to n bytes (at least one); NULL on failure or injected test
  * failure. */
 void* rmd_realloc(void* p, size_t n) {
-  return fail() ? nullptr : realloc(p, n ? n : 1);
+  return rmd_should_fail() ? nullptr : realloc(p, n ? n : 1);
 }
 
 /* Stringizes a macro's expansion (two-step to force expansion before
