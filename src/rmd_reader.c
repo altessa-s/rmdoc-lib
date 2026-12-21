@@ -149,13 +149,11 @@ static int by_region(const void* a, const void* b) {
   return (x->start > y->start) - (x->start < y->start);
 }
 
-/* Locates and validates the end-of-central-directory record, then parses
- * every central directory record into r->entries/locations and checks
- * that no two entries' payload regions overlap. */
-static rmd_status directory(rmd_reader* r, rmd_error* e) {
-  const uint8_t* p = r->data.bytes;
-  size_t n = r->data.size;
-
+/* Scans back from the end of the n bytes at p, over at most a maximal
+ * archive comment, for the end-of-central-directory record whose comment
+ * length reaches exactly to the end, and stores its offset in *out. */
+static rmd_status find_end_record(const uint8_t* p, size_t n, size_t* out,
+                                  rmd_error* e) {
   if (n < 22) return RMD_FAIL(e, RMD_ERR_NOT_AN_ARCHIVE, nullptr);
 
   size_t end = n - 22, lowest = end > UINT16_MAX ? end - UINT16_MAX : 0;
@@ -167,6 +165,42 @@ static rmd_status directory(rmd_reader* r, rmd_error* e) {
 
     end--;
   }
+
+  *out = end;
+  return RMD_OK;
+}
+
+/* Fails with RMD_ERR_MALFORMED_ARCHIVE when the byte regions of any two of
+ * the count locations overlap; the locations themselves stay in order. */
+static rmd_status check_no_overlap(const rmd_location* locations, size_t count,
+                                   rmd_error* e) {
+  rmd_location* sorted = rmd_alloc(count * sizeof *sorted);
+
+  if (!sorted) return RMD_FAIL(e, RMD_ERR_OUT_OF_MEMORY, nullptr);
+
+  memcpy(sorted, locations, count * sizeof *sorted);
+  qsort(sorted, count, sizeof *sorted, by_region);
+  rmd_status status = RMD_OK;
+
+  for (size_t i = 1; i < count; i++)
+    if (sorted[i - 1].end > sorted[i].start) {
+      status = RMD_ERR_MALFORMED_ARCHIVE;
+      break;
+    }
+
+  free(sorted);
+  return status == RMD_OK ? RMD_OK : RMD_FAIL(e, status, "entries overlap");
+}
+
+/* Locates and validates the end-of-central-directory record, then parses
+ * every central directory record into r->entries/locations and checks
+ * that no two entries' payload regions overlap. */
+static rmd_status directory(rmd_reader* r, rmd_error* e) {
+  const uint8_t* p = r->data.bytes;
+  size_t end;
+  rmd_status status = find_end_record(p, r->data.size, &end, e);
+
+  if (status != RMD_OK) return status;
 
   uint16_t count = rmd_u16(p + end + 10);
   uint32_t ds = rmd_u32(p + end + 12), offset = rmd_u32(p + end + 16);
@@ -196,7 +230,6 @@ static rmd_status directory(rmd_reader* r, rmd_error* e) {
 
   size_t cursor = offset;
   rmd_name_node* names = nullptr;
-  rmd_status status = RMD_OK;
 
   for (size_t i = 0; i < count; i++) {
     status = record(r, i, &cursor, offset, (size_t)de, e);
@@ -220,21 +253,7 @@ static rmd_status directory(rmd_reader* r, rmd_error* e) {
                     "directory has uncounted bytes");
   if (!count) return RMD_FAIL(e, RMD_ERR_EMPTY_ARCHIVE, nullptr);
 
-  rmd_location* sorted = rmd_alloc((size_t)count * sizeof *sorted);
-
-  if (!sorted) return RMD_FAIL(e, RMD_ERR_OUT_OF_MEMORY, nullptr);
-
-  memcpy(sorted, r->locations, (size_t)count * sizeof *sorted);
-  qsort(sorted, count, sizeof *sorted, by_region);
-
-  for (size_t i = 1; i < count; i++)
-    if (sorted[i - 1].end > sorted[i].start) {
-      status = RMD_ERR_MALFORMED_ARCHIVE;
-      break;
-    }
-
-  free(sorted);
-  return status == RMD_OK ? RMD_OK : RMD_FAIL(e, status, "entries overlap");
+  return check_no_overlap(r->locations, count, e);
 }
 
 /* Opens an archive held in memory and validates its directory. */
