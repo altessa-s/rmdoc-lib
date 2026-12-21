@@ -5,8 +5,10 @@
 #include "rmd_internal.h"
 #include "rmd_unicode_data.h"
 
-/* ZIP entry names are always decoded as UTF-8, and invalid UTF-8 is refused
- * at the boundary. */
+/* Decodes the UTF-8 scalar that starts at byte at of s into *cp and returns
+ * the offset just past it, or 0 at the end of s or on an ill-formed
+ * sequence. Overlong forms, surrogates and values past U+10FFFF are refused
+ * at the boundary, never repaired. */
 size_t rmd_utf8_next(rmd_str s, size_t at, uint32_t* cp) {
   if (at >= s.length) return 0;
 
@@ -63,8 +65,8 @@ bool rmd_utf8_valid(rmd_str s) {
   return true;
 }
 
-/* Binary-searches the sorted range table for cp; returns the matching
- * value, or 0 if cp is in no range. */
+/* Value of the range in table (sorted, n entries) that contains cp, or 0
+ * if cp falls in no range. */
 static uint8_t property(uint32_t cp, const rmd_unicode_range* table, size_t n) {
   size_t lo = 0, hi = n;
 
@@ -92,8 +94,8 @@ typedef struct {
   size_t order;
 } scalar;
 
-/* qsort comparator for canonical ordering: by combining class, ties
- * broken by original position for stability. */
+/* qsort comparator for canonical ordering: by combining class, with ties
+ * broken by original order to keep the sort stable. */
 static int by_combining(const void* a, const void* b) {
   const scalar *x = a, *y = b;
 
@@ -102,8 +104,7 @@ static int by_combining(const void* a, const void* b) {
   return (x->order > y->order) - (x->order < y->order);
 }
 
-/* Binary-searches the sorted decomposition table for cp; NULL if cp has
- * no canonical decomposition. */
+/* The canonical decomposition entry for cp, or nullptr if cp has none. */
 static const rmd_decomposition* decomposition(uint32_t cp) {
   size_t lo = 0, hi = rmd_decompositions_count;
 
@@ -121,26 +122,30 @@ static const rmd_decomposition* decomposition(uint32_t cp) {
   return nullptr;
 }
 
-/* Canonically decomposes s (Hangul algorithmically, others via the
- * decomposition table) into out and count, then canonically reorders runs
- * of combining marks. */
-static rmd_status nfd(rmd_str s, scalar** out, size_t* count) {
-  if (s.length > SIZE_MAX / 4) return RMD_ERR_OUT_OF_MEMORY;
+/* Stores in *out how many scalars the decomposition of a string of length
+ * bytes can reach, or returns false when that count overflows size_t. ASCII
+ * contributes one scalar per byte; every other scalar takes at least two
+ * bytes and decomposes into at most four. */
+static bool nfd_capacity(size_t length, size_t* out) {
+  if (length > SIZE_MAX / 2) return false;
 
-  scalar* values = rmd_calloc(s.length * 4, sizeof *values);
+  *out = length * 2;
+  return true;
+}
 
-  if (!values) return RMD_ERR_OUT_OF_MEMORY;
-
+/* Writes the canonical (NFD) decomposition of s into values, which holds
+ * nfd_capacity scalars, and its length into *count. Hangul syllables are
+ * decomposed by arithmetic, everything else through the table, and each run
+ * of combining marks is then put in canonical order. Returns false if s is
+ * not well-formed UTF-8. */
+static bool decompose(rmd_str s, scalar* values, size_t* count) {
   size_t used = 0;
 
   for (size_t at = 0; at < s.length;) {
     uint32_t cp, parts[4];
     at = rmd_utf8_next(s, at, &cp);
 
-    if (!at) {
-      free(values);
-      return RMD_ERR_INVALID_NAME;
-    }
+    if (!at) return false;
 
     size_t n = 1;
     parts[0] = cp;
@@ -184,8 +189,27 @@ static rmd_status nfd(rmd_str s, scalar** out, size_t* count) {
     at = end;
   }
 
-  *out = values;
   *count = used;
+  return true;
+}
+
+/* Canonically decomposes s into a new heap array stored in *out, with its
+ * length in *count; the caller frees *out. */
+static rmd_status nfd(rmd_str s, scalar** out, size_t* count) {
+  size_t capacity;
+
+  if (!nfd_capacity(s.length, &capacity)) return RMD_ERR_OUT_OF_MEMORY;
+
+  scalar* values = rmd_calloc(capacity, sizeof *values);
+
+  if (!values) return RMD_ERR_OUT_OF_MEMORY;
+
+  if (!decompose(s, values, count)) {
+    free(values);
+    return RMD_ERR_INVALID_NAME;
+  }
+
+  *out = values;
   return RMD_OK;
 }
 

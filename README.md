@@ -161,7 +161,7 @@ bytes; no device exports or proprietary assets are included.
 
 ```sh
 python3 tests/generate-fixtures.py --check
-python3 scripts/generate-unicode.py --check
+python3 tools/generate_unicode.py --check
 ```
 
 The Unicode generator requires Python's Unicode 16.0.0 database; generated tables
