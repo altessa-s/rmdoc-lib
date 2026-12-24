@@ -4,8 +4,10 @@
 
 #include "test.h"
 
+/* Checks the version, the sample archive and a pack, read and unpack round
+ * trip. */
 int main(void) {
-  CHECK(strcmp(rmd_version(), "1.2.0") == 0);
+  CHECK(strcmp(rmd_version(), "1.2.1") == 0);
   rmd_buffer b = sample();
   rmd_reader* r = open_buffer(b, nullptr);
   CHECK(rmd_reader_count(r) == 3);
@@ -48,9 +50,11 @@ int main(void) {
                        "a\xf3\xa0\x80\x81",
                        "\xc0\xaf",
                        "\xed\xa0\x80"};
+
   for (size_t i = 0; i < sizeof bad / sizeof *bad; i++)
     CHECK(rmd_validate_name((rmd_str){bad[i], strlen(bad[i])}, RMD_DEVICE,
                             nullptr) == RMD_ERR_INVALID_NAME);
+
   OK(rmd_validate_name(STR("OEBPS/.rels/doc.xml"), RMD_PACKAGE, nullptr));
   CHECK(rmd_validate_name(STR("a/../x"), RMD_PACKAGE, nullptr) ==
         RMD_ERR_INVALID_NAME);
@@ -70,11 +74,13 @@ int main(void) {
   rmd_file* many = calloc(count, sizeof *many);
   char (*names)[24] = calloc(count, sizeof *names);
   CHECK(many && names);
+
   for (size_t i = 0; i < count; i++) {
     int n = snprintf(names[i], sizeof names[i], "doc%05zu.content", i);
     CHECK(n > 0);
     many[i].name = (rmd_str){names[i], (size_t)n};
   }
+
   OK(rmd_pack(many, count, &b, nullptr));
   r = open_buffer(b, nullptr);
   CHECK(rmd_reader_count(r) == count);

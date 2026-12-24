@@ -8,50 +8,69 @@
 
 #include "test.h"
 
+/* A fake file whose identity and type results the test controls. */
 typedef struct {
+  /* The extended file identity. */
   FILE_ID_INFO id;
+  /* The legacy file information. */
   BY_HANDLE_FILE_INFORMATION legacy;
+  /* The errors to report for the extended identity and for the legacy form. */
   DWORD id_error, legacy_error;
+  /* The file type, and the error to report for it. */
   DWORD type, type_error;
 } test_file;
 
 static test_file source, output;
 
+/* Fake of the extended file information call. */
 static BOOL file_info_ex(HANDLE file, FILE_INFO_BY_HANDLE_CLASS kind, void* out,
                          DWORD size) {
   test_file* f = file;
   CHECK(kind == FileIdInfo && size == sizeof f->id);
   SetLastError(f->id_error);
+
   if (f->id_error) return FALSE;
+
   memcpy(out, &f->id, size);
   return TRUE;
 }
 
+/* Fake of the legacy file information call. */
 static BOOL file_info(HANDLE file, BY_HANDLE_FILE_INFORMATION* out) {
   test_file* f = file;
   SetLastError(f->legacy_error);
+
   if (f->legacy_error) return FALSE;
+
   *out = f->legacy;
   return TRUE;
 }
 
+/* Fake of the file type call. */
 static DWORD file_type(HANDLE file) {
   if (file == INVALID_HANDLE_VALUE) {
     SetLastError(ERROR_INVALID_HANDLE);
     return FILE_TYPE_UNKNOWN;
   }
+
   test_file* f = file;
+
   if (f->type_error) SetLastError(f->type_error);
+
   return f->type;
 }
 
 static int source_fd = 3;
 static bool bad_handle;
 
+/* Fake of fileno: stdin gets source_fd, everything else gets 4. */
 static int descriptor(FILE* f) { return f == stdin ? source_fd : 4; }
 
+/* Fake of _get_osfhandle: descriptor 3 maps to the source, others to the
+ * output; negative or marked-bad ones fail. */
 static intptr_t os_handle(int fd) {
   if (fd < 0 || (fd == 3 && bad_handle)) return -1;
+
   return (intptr_t)(fd == 3 ? &source : &output);
 }
 
@@ -64,10 +83,12 @@ static intptr_t os_handle(int fd) {
 #define GetFileInformationByHandle file_info
 #include "../src/rmd_io.c"
 
+/* Runs the source check on the fake stdin and stdout. */
 static rmd_status check(void) {
   return rmd_check_source(stdin, stdout, nullptr);
 }
 
+/* Checks the errors for bad descriptors and handles. */
 static void check_handles(void) {
   source_fd = -1;
   CHECK(check() == RMD_ERR_IO);
@@ -85,6 +106,7 @@ static void check_handles(void) {
   OK(check());
 }
 
+/* Checks that equal and unequal file identities are told apart. */
 static void check_ids(void) {
   source.type = output.type = FILE_TYPE_DISK;
   OK(check());
@@ -98,6 +120,7 @@ static void check_ids(void) {
 
   DWORD unsupported[] = {ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
                          ERROR_INVALID_FUNCTION};
+
   for (size_t i = 0; i < sizeof unsupported / sizeof *unsupported; i++) {
     source.id_error = output.id_error = unsupported[i];
     source.legacy.nFileIndexLow = output.legacy.nFileIndexLow = 0;
@@ -119,6 +142,8 @@ static void check_ids(void) {
   CHECK(check() == RMD_ERR_IO);
 }
 
+/* Checks that a failure to identify the output file is reported by the writer.
+ */
 static void check_writer_identity_error(void) {
   const char* path = "windows-identity-error.rmdoc";
   rmd_writer* w = nullptr;
@@ -145,6 +170,7 @@ static void check_writer_identity_error(void) {
   CHECK(!remove(path));
 }
 
+/* Runs the Windows file identity checks. */
 int main(void) {
   check_handles();
   check_ids();
