@@ -7,7 +7,7 @@
 /* Checks the version, the sample archive and a pack, read and unpack round
  * trip. */
 int main(void) {
-  CHECK(strcmp(rmd_version(), "1.2.0") == 0);
+  CHECK(strcmp(rmd_version(), "1.2.1") == 0);
   rmd_buffer b = sample();
   rmd_reader* r = open_buffer(b, nullptr);
   CHECK(rmd_reader_count(r) == 3);
